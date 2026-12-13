@@ -1,0 +1,872 @@
+-- LOC MENU | ROBLOX CLIENT
+-- LocalScript: Nút lưu NPC rõ ràng, nút xóa danh sách đã lưu để chọn lại từ đầu, giữ danh sách không aim kể cả khi tắt vòng tròn, kèm nút AIM ngoài màn hình.
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+
+local player = Players.LocalPlayer
+local camera = Workspace.CurrentCamera
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "LOC_MENU"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local function corner(obj, radius)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius)
+	c.Parent = obj
+end
+
+local function rainbow(obj)
+	local stroke = Instance.new("UIStroke")
+	stroke.Thickness = 2
+	stroke.Parent = obj
+
+	task.spawn(function()
+		local hue = 0
+		while obj.Parent do
+			hue = (hue + 0.005) % 1
+			stroke.Color = Color3.fromHSV(hue, 1, 1)
+			task.wait(0.03)
+		end
+	end)
+end
+
+-- Trạng thái chức năng
+local State = {
+	AimbotEnabled = false,
+	ShowFOV = false,
+	FOVRadius = 120,
+	Smoothness = 0.25,
+	WallCheck = true,
+
+	AimBtnSize = 60,
+	AimBtnDraggable = true,
+
+	GroundCircleEnabled = false,
+	GroundCircleRadius = 18,
+
+	SpeedEnabled = false,
+	WalkSpeed = 16,
+	JumpEnabled = false,
+	JumpPower = 50,
+	Fullbright = false,
+
+	Destroyed = false
+}
+
+local SavedFriendlyModels = {}
+local SavedFriendlyNames = {}
+local LastScannedNPCs = {}
+
+local OriginalLighting = {
+	Brightness = Lighting.Brightness,
+	ClockTime = Lighting.ClockTime,
+	FogEnd = Lighting.FogEnd,
+	GlobalShadows = Lighting.GlobalShadows,
+	Ambient = Lighting.Ambient,
+	OutdoorAmbient = Lighting.OutdoorAmbient
+}
+
+-- VIỀN TRÒN XANH LÁ BÊN TRONG RỖNG (QUYỀN ƯU TIÊN NPC GẦN NHẤT KHI CÓ >= 2 NPC TRONG VÒNG TRÒN)
+local fovCircle = Instance.new("Frame")
+fovCircle.Name = "GreenFOVCircle"
+fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+fovCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+fovCircle.Size = UDim2.fromOffset(State.FOVRadius * 2, State.FOVRadius * 2)
+fovCircle.BackgroundTransparency = 1
+fovCircle.BorderSizePixel = 0
+fovCircle.Visible = false
+fovCircle.ZIndex = 1
+fovCircle.Parent = gui
+corner(fovCircle, 9999)
+
+local fovStroke = Instance.new("UIStroke")
+fovStroke.Color = Color3.fromRGB(0, 255, 100)
+fovStroke.Thickness = 2
+fovStroke.Transparency = 0
+fovStroke.Parent = fovCircle
+
+-- MENU
+local menu = Instance.new("Frame")
+menu.Size = UDim2.fromOffset(300, 260)
+menu.Position = UDim2.new(0.5, -150, 0.5, -130)
+menu.BackgroundColor3 = Color3.fromRGB(18, 18, 23)
+menu.BorderSizePixel = 0
+menu.Active = true
+menu.ZIndex = 5
+menu.Parent = gui
+corner(menu, 14)
+rainbow(menu)
+
+-- TITLE
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -90, 0, 45)
+title.Position = UDim2.fromOffset(12, 0)
+title.BackgroundTransparency = 1
+title.Text = "LOC MENU"
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 21
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.ZIndex = 6
+title.Parent = menu
+
+-- BUTTON
+local function makeButton(text, y)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -24, 0, 75)
+	btn.Position = UDim2.fromOffset(12, y)
+	btn.BackgroundColor3 = Color3.fromRGB(35, 37, 46)
+	btn.Text = text
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 19
+	btn.ZIndex = 6
+	btn.Parent = menu
+	corner(btn, 10)
+	return btn
+end
+
+local aimbotMainBtn = makeButton("AIMBOT", 60)
+local playerMainBtn = makeButton("PLAYER", 150)
+
+-- NÚT AIM NGOÀI MENU (GIỮA MÀN HÌNH KHI TẠO)
+local aimExternalBtn = Instance.new("TextButton")
+aimExternalBtn.Name = "ExternalAimBtn"
+aimExternalBtn.AnchorPoint = Vector2.new(0.5, 0.5)
+aimExternalBtn.Size = UDim2.fromOffset(State.AimBtnSize, State.AimBtnSize)
+aimExternalBtn.Position = UDim2.new(0.5, 0, 0.5, 0)
+aimExternalBtn.BackgroundColor3 = Color3.fromRGB(35, 37, 46)
+aimExternalBtn.Text = "AIM"
+aimExternalBtn.TextColor3 = Color3.new(1, 1, 1)
+aimExternalBtn.Font = Enum.Font.GothamBold
+aimExternalBtn.TextSize = 15
+aimExternalBtn.Visible = false
+aimExternalBtn.Active = true
+aimExternalBtn.ZIndex = 25
+aimExternalBtn.Parent = gui
+corner(aimExternalBtn, 9999)
+rainbow(aimExternalBtn)
+
+local function updateExternalAimBtn()
+	aimExternalBtn.Size = UDim2.fromOffset(State.AimBtnSize, State.AimBtnSize)
+	aimExternalBtn.TextSize = math.clamp(math.floor(State.AimBtnSize * 0.25), 11, 24)
+	if State.AimbotEnabled then
+		aimExternalBtn.BackgroundColor3 = Color3.fromRGB(0, 190, 95)
+		aimExternalBtn.Text = "AIM: BẬT"
+	else
+		aimExternalBtn.BackgroundColor3 = Color3.fromRGB(35, 37, 46)
+		aimExternalBtn.Text = "AIM"
+	end
+end
+
+-- SUB-PANEL AIMBOT
+local aimbotPanel = Instance.new("ScrollingFrame")
+aimbotPanel.Size = UDim2.new(1, -20, 1, -55)
+aimbotPanel.Position = UDim2.fromOffset(10, 50)
+aimbotPanel.BackgroundColor3 = Color3.fromRGB(24, 26, 33)
+aimbotPanel.BorderSizePixel = 0
+aimbotPanel.ScrollBarThickness = 4
+aimbotPanel.CanvasSize = UDim2.fromOffset(0, 695)
+aimbotPanel.Visible = false
+aimbotPanel.ZIndex = 10
+aimbotPanel.Parent = menu
+corner(aimbotPanel, 10)
+
+-- SUB-PANEL PLAYER
+local playerPanel = Instance.new("ScrollingFrame")
+playerPanel.Size = UDim2.new(1, -20, 1, -55)
+playerPanel.Position = UDim2.fromOffset(10, 50)
+playerPanel.BackgroundColor3 = Color3.fromRGB(24, 26, 33)
+playerPanel.BorderSizePixel = 0
+playerPanel.ScrollBarThickness = 4
+playerPanel.CanvasSize = UDim2.fromOffset(0, 265)
+playerPanel.Visible = false
+playerPanel.ZIndex = 10
+playerPanel.Parent = menu
+corner(playerPanel, 10)
+
+local function addBackButton(parent)
+	local backBtn = Instance.new("TextButton")
+	backBtn.Size = UDim2.new(1, -16, 0, 30)
+	backBtn.Position = UDim2.fromOffset(8, 8)
+	backBtn.BackgroundColor3 = Color3.fromRGB(55, 58, 72)
+	backBtn.Text = "< QUAY LẠI"
+	backBtn.TextColor3 = Color3.new(1, 1, 1)
+	backBtn.Font = Enum.Font.GothamBold
+	backBtn.TextSize = 13
+	backBtn.ZIndex = 12
+	backBtn.Parent = parent
+	corner(backBtn, 8)
+	backBtn.MouseButton1Click:Connect(function()
+		parent.Visible = false
+	end)
+end
+
+local function addToggle(parent, labelText, y, defaultVal, onChanged, onText, offText)
+	local txtOn = onText or "BẬT"
+	local txtOff = offText or "TẮT"
+
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -16, 0, 34)
+	row.Position = UDim2.fromOffset(8, y)
+	row.BackgroundColor3 = Color3.fromRGB(34, 37, 47)
+	row.BorderSizePixel = 0
+	row.ZIndex = 11
+	row.Parent = parent
+	corner(row, 8)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -72, 1, 0)
+	lbl.Position = UDim2.fromOffset(10, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = labelText
+	lbl.TextColor3 = Color3.new(1, 1, 1)
+	lbl.Font = Enum.Font.GothamSemibold
+	lbl.TextSize = 12
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.ZIndex = 12
+	lbl.Parent = row
+
+	local tBtn = Instance.new("TextButton")
+	tBtn.Size = UDim2.fromOffset(54, 22)
+	tBtn.Position = UDim2.new(1, -60, 0.5, -11)
+	tBtn.BackgroundColor3 = defaultVal and Color3.fromRGB(0, 190, 95) or Color3.fromRGB(70, 74, 90)
+	tBtn.Text = defaultVal and txtOn or txtOff
+	tBtn.TextColor3 = Color3.new(1, 1, 1)
+	tBtn.Font = Enum.Font.GothamBold
+	tBtn.TextSize = 11
+	tBtn.ZIndex = 12
+	tBtn.Parent = row
+	corner(tBtn, 6)
+
+	local active = defaultVal
+	tBtn.MouseButton1Click:Connect(function()
+		active = not active
+		tBtn.BackgroundColor3 = active and Color3.fromRGB(0, 190, 95) or Color3.fromRGB(70, 74, 90)
+		tBtn.Text = active and txtOn or txtOff
+		onChanged(active)
+	end)
+
+	return function(val)
+		active = val
+		tBtn.BackgroundColor3 = active and Color3.fromRGB(0, 190, 95) or Color3.fromRGB(70, 74, 90)
+		tBtn.Text = active and txtOn or txtOff
+	end
+end
+
+local function addSlider(parent, labelText, y, minV, maxV, defaultV, isFloat, onChanged)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -16, 0, 44)
+	row.Position = UDim2.fromOffset(8, y)
+	row.BackgroundColor3 = Color3.fromRGB(34, 37, 47)
+	row.BorderSizePixel = 0
+	row.ZIndex = 11
+	row.Parent = parent
+	corner(row, 8)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -16, 0, 18)
+	lbl.Position = UDim2.fromOffset(10, 2)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = labelText .. ": " .. tostring(defaultV)
+	lbl.TextColor3 = Color3.new(1, 1, 1)
+	lbl.Font = Enum.Font.GothamSemibold
+	lbl.TextSize = 11
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.ZIndex = 12
+	lbl.Parent = row
+
+	local bar = Instance.new("TextButton")
+	bar.Size = UDim2.new(1, -20, 0, 10)
+	bar.Position = UDim2.fromOffset(10, 25)
+	bar.BackgroundColor3 = Color3.fromRGB(55, 60, 76)
+	bar.Text = ""
+	bar.AutoButtonColor = false
+	bar.ZIndex = 12
+	bar.Parent = row
+	corner(bar, 5)
+
+	local fill = Instance.new("Frame")
+	local pct = math.clamp((defaultV - minV) / (maxV - minV), 0, 1)
+	fill.Size = UDim2.new(pct, 0, 1, 0)
+	fill.BackgroundColor3 = Color3.fromRGB(0, 210, 105)
+	fill.BorderSizePixel = 0
+	fill.ZIndex = 13
+	fill.Parent = bar
+	corner(fill, 5)
+
+	local dragging = false
+	local function updateAt(posX)
+		local rel = math.clamp((posX - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+		fill.Size = UDim2.new(rel, 0, 1, 0)
+		local raw = minV + (maxV - minV) * rel
+		local val = isFloat and (math.floor(raw * 100) / 100) or math.floor(raw + 0.5)
+		lbl.Text = labelText .. ": " .. tostring(val)
+		onChanged(val)
+	end
+
+	bar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			updateAt(input.Position.X)
+		end
+	end)
+
+	UIS.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+
+	UIS.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			updateAt(input.Position.X)
+		end
+	end)
+end
+
+-- Nội dung AIMBOT
+addBackButton(aimbotPanel)
+local setAimMainToggle = addToggle(aimbotPanel, "Aimbot Đầu NPC", 44, false, function(v)
+	State.AimbotEnabled = v
+	updateExternalAimBtn()
+end)
+
+addToggle(aimbotPanel, "Viền Tròn Xanh Rỗng", 84, false, function(v)
+	State.ShowFOV = v
+	fovCircle.Visible = v
+end)
+
+addSlider(aimbotPanel, "Bán Kính Viền Xanh", 124, 30, 400, State.FOVRadius, false, function(v)
+	State.FOVRadius = v
+	fovCircle.Size = UDim2.fromOffset(v * 2, v * 2)
+end)
+
+addSlider(aimbotPanel, "Độ Mượt Khóa Đầu", 174, 0.05, 1.0, State.Smoothness, true, function(v)
+	State.Smoothness = v
+end)
+
+local createAimBtn = Instance.new("TextButton")
+createAimBtn.Size = UDim2.new(1, -16, 0, 32)
+createAimBtn.Position = UDim2.fromOffset(8, 224)
+createAimBtn.BackgroundColor3 = Color3.fromRGB(0, 145, 210)
+createAimBtn.Text = "TẠO NÚT AIM GIỮA MÀN HÌNH"
+createAimBtn.TextColor3 = Color3.new(1, 1, 1)
+createAimBtn.Font = Enum.Font.GothamBold
+createAimBtn.TextSize = 11
+createAimBtn.ZIndex = 12
+createAimBtn.Parent = aimbotPanel
+corner(createAimBtn, 8)
+
+createAimBtn.MouseButton1Click:Connect(function()
+	aimExternalBtn.Position = UDim2.new(0.5, 0, 0.5, 0)
+	aimExternalBtn.Visible = true
+	updateExternalAimBtn()
+	createAimBtn.Text = "ĐÃ TẠO NÚT AIM (BẤM VỀ GIỮA)"
+end)
+
+addSlider(aimbotPanel, "Kích Thước Nút AIM", 262, 36, 140, State.AimBtnSize, false, function(v)
+	State.AimBtnSize = v
+	updateExternalAimBtn()
+end)
+
+addToggle(aimbotPanel, "Kéo Nút AIM Ngoài Menu", 312, true, function(canDrag)
+	State.AimBtnDraggable = canDrag
+end, "MỞ", "KHÓA")
+
+local groundRing = nil
+local function ensureGroundRing()
+	if groundRing and groundRing.Parent then return groundRing end
+	local ok, p = pcall(function()
+		local part = Instance.new("Part")
+		part.Name = "LocGroundCircle"
+		part.Shape = Enum.PartType.Cylinder
+		part.Material = Enum.Material.Neon
+		part.Color = Color3.fromRGB(0, 255, 100)
+		part.Transparency = 0.45
+		part.Anchored = true
+		part.CanCollide = false
+		part.CastShadow = false
+		part.Size = Vector3.new(0.2, State.GroundCircleRadius * 2, State.GroundCircleRadius * 2)
+		part.Parent = Workspace
+		return part
+	end)
+	if ok then groundRing = p end
+	return groundRing
+end
+
+addToggle(aimbotPanel, "Vòng Tròn Xanh Dưới Chân", 352, false, function(v)
+	State.GroundCircleEnabled = v
+	if v then
+		local r = ensureGroundRing()
+		if r then
+			r.Size = Vector3.new(0.2, State.GroundCircleRadius * 2, State.GroundCircleRadius * 2)
+		end
+	elseif groundRing then
+		pcall(function() groundRing:Destroy() end)
+		groundRing = nil
+	end
+end)
+
+addSlider(aimbotPanel, "Bán Kính Vòng Dưới Chân", 392, 5, 80, State.GroundCircleRadius, false, function(v)
+	State.GroundCircleRadius = v
+	if groundRing and groundRing.Parent then
+		groundRing.Size = Vector3.new(0.2, v * 2, v * 2)
+	end
+end)
+
+local npcNamesLabel = Instance.new("TextLabel")
+npcNamesLabel.Size = UDim2.new(1, -16, 0, 56)
+npcNamesLabel.Position = UDim2.fromOffset(8, 442)
+npcNamesLabel.BackgroundColor3 = Color3.fromRGB(28, 31, 40)
+npcNamesLabel.Text = "NPC trong vòng xanh: (chưa bật vòng)"
+npcNamesLabel.TextColor3 = Color3.fromRGB(140, 255, 175)
+npcNamesLabel.Font = Enum.Font.GothamSemibold
+npcNamesLabel.TextSize = 10
+npcNamesLabel.TextWrapped = true
+npcNamesLabel.TextXAlignment = Enum.TextXAlignment.Left
+npcNamesLabel.TextYAlignment = Enum.TextYAlignment.Top
+npcNamesLabel.ZIndex = 12
+npcNamesLabel.Parent = aimbotPanel
+corner(npcNamesLabel, 8)
+
+-- NÚT LƯU NPC TRONG VÒNG XANH (KHÔNG AIM VÀO NPC ĐÃ LƯU)
+local saveFriendlyBtn = Instance.new("TextButton")
+saveFriendlyBtn.Size = UDim2.new(1, -16, 0, 34)
+saveFriendlyBtn.Position = UDim2.fromOffset(8, 504)
+saveFriendlyBtn.BackgroundColor3 = Color3.fromRGB(0, 180, 90)
+saveFriendlyBtn.Text = "LƯU NPC NÀY (KHÔNG AIM)"
+saveFriendlyBtn.TextColor3 = Color3.new(1, 1, 1)
+saveFriendlyBtn.Font = Enum.Font.GothamBold
+saveFriendlyBtn.TextSize = 11
+saveFriendlyBtn.ZIndex = 12
+saveFriendlyBtn.Parent = aimbotPanel
+corner(saveFriendlyBtn, 8)
+
+local savedCountLabel = Instance.new("TextLabel")
+savedCountLabel.Size = UDim2.new(1, -16, 0, 20)
+savedCountLabel.Position = UDim2.fromOffset(8, 542)
+savedCountLabel.BackgroundTransparency = 1
+savedCountLabel.Text = "Đã lưu bỏ qua aim: 0 NPC"
+savedCountLabel.TextColor3 = Color3.fromRGB(210, 215, 230)
+savedCountLabel.Font = Enum.Font.GothamSemibold
+savedCountLabel.TextSize = 10
+savedCountLabel.TextXAlignment = Enum.TextXAlignment.Left
+savedCountLabel.ZIndex = 12
+savedCountLabel.Parent = aimbotPanel
+
+-- NÚT XÓA DANH SÁCH NPC THÂN THIỆN ĐÃ LƯU
+local clearFriendlyBtn = Instance.new("TextButton")
+clearFriendlyBtn.Size = UDim2.new(1, -16, 0, 32)
+clearFriendlyBtn.Position = UDim2.fromOffset(8, 566)
+clearFriendlyBtn.BackgroundColor3 = Color3.fromRGB(165, 50, 50)
+clearFriendlyBtn.Text = "XÓA DANH SÁCH ĐÃ LƯU"
+clearFriendlyBtn.TextColor3 = Color3.new(1, 1, 1)
+clearFriendlyBtn.Font = Enum.Font.GothamBold
+clearFriendlyBtn.TextSize = 11
+clearFriendlyBtn.ZIndex = 12
+clearFriendlyBtn.Parent = aimbotPanel
+corner(clearFriendlyBtn, 8)
+
+local function refreshSavedCount()
+	local total = 0
+	for _ in pairs(SavedFriendlyModels) do
+		total = total + 1
+	end
+	savedCountLabel.Text = "Đã lưu bỏ qua aim: " .. tostring(total) .. " NPC"
+end
+
+saveFriendlyBtn.MouseButton1Click:Connect(function()
+	local added = 0
+	for _, npcModel in ipairs(LastScannedNPCs) do
+		if npcModel and npcModel.Parent then
+			SavedFriendlyModels[npcModel] = true
+			if npcModel.Name and npcModel.Name ~= "" then
+				SavedFriendlyNames[npcModel.Name] = true
+			end
+			added = added + 1
+		end
+	end
+
+	refreshSavedCount()
+	if added > 0 then
+		saveFriendlyBtn.Text = "ĐÃ LƯU " .. tostring(added) .. " NPC!"
+	else
+		saveFriendlyBtn.Text = "CHƯA CÓ NPC NÀO TRONG VÒNG"
+	end
+	task.delay(1.2, function()
+		if saveFriendlyBtn and saveFriendlyBtn.Parent then
+			saveFriendlyBtn.Text = "LƯU NPC NÀY (KHÔNG AIM)"
+		end
+	end)
+end)
+
+clearFriendlyBtn.MouseButton1Click:Connect(function()
+	SavedFriendlyModels = {}
+	SavedFriendlyNames = {}
+	refreshSavedCount()
+	clearFriendlyBtn.Text = "ĐÃ XÓA SẠCH DANH SÁCH!"
+	task.delay(1.2, function()
+		if clearFriendlyBtn and clearFriendlyBtn.Parent then
+			clearFriendlyBtn.Text = "XÓA DANH SÁCH ĐÃ LƯU"
+		end
+	end)
+end)
+
+-- Nội dung PLAYER
+addBackButton(playerPanel)
+addToggle(playerPanel, "Tốc Độ Chạy", 44, false, function(v)
+	State.SpeedEnabled = v
+	if not v and player.Character and player.Character:FindFirstChildOfClass("Humanoid") then
+		player.Character:FindFirstChildOfClass("Humanoid").WalkSpeed = 16
+	end
+end)
+addSlider(playerPanel, "Tốc Độ (0 - 500)", 84, 0, 500, 16, false, function(v) State.WalkSpeed = v end)
+addToggle(playerPanel, "Nhảy Cao", 134, false, function(v)
+	State.JumpEnabled = v
+	if not v and player.Character and player.Character:FindFirstChildOfClass("Humanoid") then
+		local h = player.Character:FindFirstChildOfClass("Humanoid")
+		h.UseJumpPower = true
+		h.JumpPower = 50
+	end
+end)
+addSlider(playerPanel, "Nhảy Cao (0 - 500)", 174, 0, 500, 50, false, function(v) State.JumpPower = v end)
+addToggle(playerPanel, "Nhìn Trong Bóng Tối", 224, false, function(v)
+	State.Fullbright = v
+	if not v then
+		Lighting.Brightness = OriginalLighting.Brightness
+		Lighting.ClockTime = OriginalLighting.ClockTime
+		Lighting.FogEnd = OriginalLighting.FogEnd
+		Lighting.GlobalShadows = OriginalLighting.GlobalShadows
+		Lighting.Ambient = OriginalLighting.Ambient
+		Lighting.OutdoorAmbient = OriginalLighting.OutdoorAmbient
+	end
+end)
+
+aimbotMainBtn.MouseButton1Click:Connect(function()
+	aimbotPanel.Visible = true
+	playerPanel.Visible = false
+end)
+
+playerMainBtn.MouseButton1Click:Connect(function()
+	playerPanel.Visible = true
+	aimbotPanel.Visible = false
+end)
+
+-- MINIMIZE
+local mini = Instance.new("TextButton")
+mini.Size = UDim2.fromOffset(42, 42)
+mini.Position = UDim2.fromOffset(15, 15)
+mini.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+mini.Text = "L"
+mini.TextColor3 = Color3.new(1, 1, 1)
+mini.Font = Enum.Font.GothamBold
+mini.TextSize = 20
+mini.Visible = false
+mini.Active = true
+mini.ZIndex = 20
+mini.Parent = gui
+corner(mini, 100)
+rainbow(mini)
+
+-- CLOSE
+local close = Instance.new("TextButton")
+close.Size = UDim2.fromOffset(32, 32)
+close.Position = UDim2.new(1, -38, 0, 6)
+close.BackgroundColor3 = Color3.fromRGB(170, 45, 45)
+close.Text = "X"
+close.TextColor3 = Color3.new(1, 1, 1)
+close.Font = Enum.Font.GothamBold
+close.TextSize = 16
+close.ZIndex = 8
+close.Parent = menu
+corner(close, 8)
+
+-- MINIMIZE BUTTON
+local minimize = Instance.new("TextButton")
+minimize.Size = UDim2.fromOffset(32, 32)
+minimize.Position = UDim2.new(1, -76, 0, 6)
+minimize.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+minimize.Text = "-"
+minimize.TextColor3 = Color3.new(1, 1, 1)
+minimize.Font = Enum.Font.GothamBold
+minimize.TextSize = 22
+minimize.ZIndex = 8
+minimize.Parent = menu
+corner(minimize, 8)
+
+minimize.MouseButton1Click:Connect(function()
+	menu.Visible = false
+	mini.Visible = true
+end)
+
+local function makeDraggable(object, onClickNoDrag, canDragCheck)
+	local dragging = false
+	local moved = false
+	local dragStart, startPos
+
+	object.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+			local canDrag = (canDragCheck == nil) or canDragCheck()
+			dragging = canDrag
+			moved = false
+			dragStart = input.Position
+			startPos = object.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+					if not moved and onClickNoDrag then
+						onClickNoDrag()
+					end
+				end
+			end)
+		end
+	end)
+
+	UIS.InputChanged:Connect(function(input)
+		if dragging and (canDragCheck == nil or canDragCheck()) and (
+			input.UserInputType == Enum.UserInputType.MouseMovement
+			or input.UserInputType == Enum.UserInputType.Touch
+		) then
+			local delta = input.Position - dragStart
+			if delta.Magnitude > 5 then
+				moved = true
+			end
+			object.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+makeDraggable(menu, nil, nil)
+makeDraggable(mini, function()
+	mini.Visible = false
+	menu.Visible = true
+end, nil)
+
+makeDraggable(aimExternalBtn, function()
+	State.AimbotEnabled = not State.AimbotEnabled
+	setAimMainToggle(State.AimbotEnabled)
+	updateExternalAimBtn()
+end, function()
+	return State.AimBtnDraggable
+end)
+
+local function isNPC(model)
+	if not model or not model:IsA("Model") then return false end
+	if model == player.Character then return false end
+	if Players:GetPlayerFromCharacter(model) ~= nil then return false end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local head = model:FindFirstChild("Head")
+	return hum and head and hum.Health > 0
+end
+
+local function isFriendlySaved(model)
+	if not model then return false end
+	if SavedFriendlyModels[model] then return true end
+	if model.Name and SavedFriendlyNames[model.Name] then return true end
+	return false
+end
+
+local function getGroundPosition()
+	local char = player.Character
+	local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head"))
+	if not root then return nil end
+	local pos = root.Position
+	local groundY = pos.Y - 2.8
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = groundRing and {char, groundRing} or {char}
+	local ok, hit = pcall(function()
+		return Workspace:Raycast(pos, Vector3.new(0, -12, 0), params)
+	end)
+	if ok and hit then
+		groundY = hit.Position.Y + 0.08
+	end
+	return Vector3.new(pos.X, groundY, pos.Z)
+end
+
+local function scanGroundCircleNPCs()
+	if not State.GroundCircleEnabled then
+		return
+	end
+
+	local gPos = getGroundPosition()
+	if not gPos then
+		npcNamesLabel.Text = "NPC trong vòng xanh: (chưa thấy nhân vật)"
+		return
+	end
+
+	local r = ensureGroundRing()
+	if r then
+		pcall(function()
+			r.CFrame = CFrame.new(gPos) * CFrame.Angles(0, 0, math.rad(90))
+		end)
+	end
+
+	local foundModels = {}
+	local foundNames = {}
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("Humanoid") and obj.Health > 0 then
+			local model = obj.Parent
+			if isNPC(model) then
+				local anchor = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head")
+				if anchor then
+					local flatDist = (Vector3.new(anchor.Position.X, gPos.Y, anchor.Position.Z) - gPos).Magnitude
+					if flatDist <= State.GroundCircleRadius then
+						table.insert(foundModels, model)
+						local mark = isFriendlySaved(model) and " [ĐÃ LƯU]" or ""
+						table.insert(foundNames, model.Name .. mark)
+					end
+				end
+			end
+		end
+	end
+
+	LastScannedNPCs = foundModels
+
+	if #foundNames == 0 then
+		npcNamesLabel.Text = "NPC trong vòng xanh: (trống)"
+	else
+		npcNamesLabel.Text = "NPC trong vòng xanh (" .. tostring(#foundNames) .. "): " .. table.concat(foundNames, ", ")
+	end
+end
+
+local function isVisible(targetHead)
+	camera = Workspace.CurrentCamera or camera
+	if not camera then return true end
+	local origin = camera.CFrame.Position
+	local dir = targetHead.Position - origin
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = groundRing and {player.Character, camera, groundRing} or {player.Character, camera}
+	local hit = Workspace:Raycast(origin, dir, params)
+	if hit then
+		return hit.Instance:IsDescendantOf(targetHead.Parent)
+	end
+	return true
+end
+
+local function getTargetNPCHead()
+	camera = Workspace.CurrentCamera or camera
+	if not camera then return nil end
+
+	local char = player.Character
+	local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head"))
+	local myPos = root and root.Position or camera.CFrame.Position
+	local center = Vector2.new(camera.ViewportSize.X * 0.5, camera.ViewportSize.Y * 0.5)
+
+	local inCircle = {}
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("Humanoid") and obj.Health > 0 then
+			local model = obj.Parent
+			if isNPC(model) and not isFriendlySaved(model) then
+				local head = model:FindFirstChild("Head")
+				if head then
+					local sp, onScreen = camera:WorldToViewportPoint(head.Position)
+					if onScreen and sp.Z > 0 then
+						local screenDist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+						if screenDist <= State.FOVRadius and isVisible(head) then
+							local anchor = model:FindFirstChild("HumanoidRootPart") or head
+							local worldDist = (anchor.Position - myPos).Magnitude
+							table.insert(inCircle, {
+								head = head,
+								worldDist = worldDist,
+								screenDist = screenDist
+							})
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if #inCircle == 0 then return nil end
+
+	-- Có từ 2 NPC trở lên trong viền tròn xanh: ưu tiên NPC gần nhất
+	if #inCircle >= 2 then
+		table.sort(inCircle, function(a, b)
+			if math.abs(a.worldDist - b.worldDist) > 0.05 then
+				return a.worldDist < b.worldDist
+			end
+			return a.screenDist < b.screenDist
+		end)
+	end
+
+	return inCircle[1].head
+end
+
+local scanAcc = 0
+local renderConn = RunService.RenderStepped:Connect(function(dt)
+	if State.Destroyed then return end
+
+	if fovCircle.Visible then
+		fovCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+	end
+
+	scanAcc = scanAcc + (dt or 0.016)
+	if scanAcc >= 0.15 then
+		scanAcc = 0
+		pcall(scanGroundCircleNPCs)
+	end
+
+	if State.AimbotEnabled then
+		camera = Workspace.CurrentCamera or camera
+		local targetHead = getTargetNPCHead()
+		if targetHead and camera then
+			local lookCF = CFrame.lookAt(camera.CFrame.Position, targetHead.Position)
+			camera.CFrame = camera.CFrame:Lerp(lookCF, State.Smoothness)
+		end
+	end
+
+	local char = player.Character
+	if char then
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			if State.SpeedEnabled then hum.WalkSpeed = State.WalkSpeed end
+			if State.JumpEnabled then
+				hum.UseJumpPower = true
+				hum.JumpPower = State.JumpPower
+			end
+		end
+	end
+
+	if State.Fullbright then
+		Lighting.Brightness = 2.5
+		Lighting.ClockTime = 14
+		Lighting.FogEnd = 100000
+		Lighting.GlobalShadows = false
+		Lighting.Ambient = Color3.fromRGB(220, 220, 220)
+		Lighting.OutdoorAmbient = Color3.fromRGB(220, 220, 220)
+	end
+end)
+
+close.MouseButton1Click:Connect(function()
+	State.Destroyed = true
+	if renderConn then renderConn:Disconnect() end
+	if groundRing then pcall(function() groundRing:Destroy() end) end
+	if player.Character and player.Character:FindFirstChildOfClass("Humanoid") then
+		local h = player.Character:FindFirstChildOfClass("Humanoid")
+		h.WalkSpeed = 16
+		h.JumpPower = 50
+	end
+	Lighting.Brightness = OriginalLighting.Brightness
+	Lighting.ClockTime = OriginalLighting.ClockTime
+	Lighting.FogEnd = OriginalLighting.FogEnd
+	Lighting.GlobalShadows = OriginalLighting.GlobalShadows
+	Lighting.Ambient = OriginalLighting.Ambient
+	Lighting.OutdoorAmbient = OriginalLighting.OutdoorAmbient
+	gui:Destroy()
+end)
